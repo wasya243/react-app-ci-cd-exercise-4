@@ -1,0 +1,65 @@
+name: Build & Deploy to S3
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Vite
+        run: npm run build
+        env:
+          CI: true
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Deploy to S3
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == "main" ]]; then
+            BUCKET="${{ secrets.PROD_S3_BUCKET }}"
+          else
+            BUCKET="${{ secrets.DEV_S3_BUCKET }}"
+          fi
+          echo "Deploying to bucket: $BUCKET"
+          aws s3 sync ./dist s3://$BUCKET --delete --exact-timestamps
+
+
+      - name: Invalidate CloudFront (optional)
+        if: always()
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == "main" ]]; then
+            DIST_ID="${{ secrets.PROD_CLOUDFRONT_DIST_ID }}"
+          else
+            DIST_ID="${{ secrets.DEV_CLOUDFRONT_DIST_ID }}"
+          fi
+
+          if [[ -n "$DIST_ID" ]]; then
+            echo "Invalidating CloudFront cache for distribution $DIST_ID"
+            aws cloudfront create-invalidation \
+              --distribution-id $DIST_ID \
+              --paths "/*"
+          else
+            echo "No CloudFront distribution ID set for this branch, skipping invalidation."
+          fi
